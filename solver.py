@@ -134,7 +134,11 @@ class MinerSolver(BaselineSwapSolver):
             ),
         ]
         for pool, amt in allocation:
-            leg_min_out = total_min_out * amt // total_amount_in
+            # Use 80% of proportional min_out per leg. Setting leg_min = 0 is
+            # safer (contract enforces total min_out at the end), but a tiny
+            # floor prevents any single leg from being filled into a thin pool
+            # for terrible price. 80% leaves 20% slack for inter-pool variance.
+            leg_min_out = (total_min_out * amt // total_amount_in) * 80 // 100
             fee = int(pool["pool_state"].get("fee", 3000))
             interactions.append(Interaction(
                 target=router,
