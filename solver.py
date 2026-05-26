@@ -44,6 +44,10 @@ class MinerSolver(BaselineSwapSolver):
 
     def generate_plan(self, intent, state, snapshot=None):
         baseline_plan = super().generate_plan(intent, state, snapshot)
+        # DIAGNOSTIC: temporarily disable split path to isolate the regression.
+        # Setting MINOTAUR_DISABLE_SPLIT=1 returns baseline unchanged.
+        if os.environ.get("MINOTAUR_DISABLE_SPLIT") == "1":
+            return baseline_plan
         try:
             split_plan = self._maybe_split_plan(intent, state, snapshot, baseline_plan)
             if split_plan is not None:
