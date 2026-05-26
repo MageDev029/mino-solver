@@ -44,8 +44,9 @@ class MinerSolver(BaselineSwapSolver):
 
     def generate_plan(self, intent, state, snapshot=None):
         baseline_plan = super().generate_plan(intent, state, snapshot)
-        # DIAGNOSTIC: temporarily disable split path to isolate the regression.
-        # Setting MINOTAUR_DISABLE_SPLIT=1 returns baseline unchanged.
+        # Kill-switch: set MINOTAUR_DISABLE_SPLIT=1 to fall back to baseline.
+        # Useful if a future app contract version stops supporting multi-swap
+        # plans and you need to deploy a fix fast.
         if os.environ.get("MINOTAUR_DISABLE_SPLIT") == "1":
             return baseline_plan
         try:
