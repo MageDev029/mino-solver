@@ -14,4 +14,4 @@ WORKDIR /app/solver
 
 # Emergency kill-switch: set MINOTAUR_DISABLE_ENRICHED=1 to fall back to the
 # baseline plan unchanged. Leave commented out for normal operation.
-ENV MINOTAUR_DISABLE_ENRICHED=1
+# ENV MINOTAUR_DISABLE_ENRICHED=1
