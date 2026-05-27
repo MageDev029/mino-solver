@@ -115,6 +115,17 @@ _OUTPUT_SCORE_WEIGHT = 0.70
 # 0.005 = the dethrone margin — anything smaller isn't worth the extra risk.
 _MIN_NET_GAIN = 0.005
 
+# Wall-clock budget for the enriched discovery phase. The validator kills a
+# solver that takes > 30s per plan; pool discovery over many intermediaries
+# can blow that on slow RPC. We stop probing once this budget is spent and
+# decide with whatever pools we've gathered (or fall back to baseline).
+_DISCOVERY_BUDGET_SECONDS = 8.0
+
+# Cap how many intermediaries we actually probe per swap, in priority order.
+# More than this risks the 30s plan timeout on slow RPC. The list in
+# _ENRICHED_INTERMEDIARIES is ordered most-useful-first.
+_MAX_INTERMEDIARIES_PROBED = 4
+
 
 def _enriched_for_chain(chain_id: int, token_in: str, token_out: str) -> list[str]:
     """Return enriched intermediaries excluding the swap's own input/output."""
@@ -169,6 +180,26 @@ def _enriched_worth_extra_gas(
 class MinerSolver(BaselineSwapSolver):
     """Baseline + enriched multi-hop with gas-aware decision."""
 
+    def _get_web3(self, chain_id: int):
+        """Same as baseline, but with a short per-request HTTP timeout so a
+        single slow/hung RPC call can't push us past the 30s plan kill
+        timeout. Caches the instance like the baseline does."""
+        cached = getattr(self, "_web3_cache", {}).get(chain_id)
+        if cached is not None:
+            return cached
+        rpc_url = self._rpc_urls.get(chain_id)
+        if not rpc_url:
+            return None
+        try:
+            from web3 import Web3
+            w3 = Web3(Web3.HTTPProvider(rpc_url, request_kwargs={"timeout": 3}))
+            if w3.is_connected():
+                self._web3_cache[chain_id] = w3
+                return w3
+        except Exception as exc:
+            logger.warning("Failed to create Web3 for chain %d: %s", chain_id, exc)
+        return None
+
     def generate_plan(self, intent, state, snapshot=None):
         baseline_plan = super().generate_plan(intent, state, snapshot)
         # Kill-switch: ENV MINOTAUR_DISABLE_ENRICHED=1 falls back to baseline.
@@ -216,17 +247,35 @@ class MinerSolver(BaselineSwapSolver):
 
         # Pre-warm pool discovery for the enriched (input, mid) and (mid, output)
         # pairs. Without this, find_best_route can't see pools the baseline
-        # didn't already discover.
+        # didn't already discover. Capped + time-budgeted so we never approach
+        # the validator's 30s per-plan kill timeout on slow RPC.
         intermediaries = _enriched_for_chain(chain_id, token_in, token_out)
         if not intermediaries:
             return None
+        intermediaries = intermediaries[:_MAX_INTERMEDIARIES_PROBED]
+
+        probed: list[str] = []
+        deadline = time.monotonic() + _DISCOVERY_BUDGET_SECONDS
         for mid in intermediaries:
+            if time.monotonic() >= deadline:
+                logger.info(
+                    "MinerSolver: discovery budget (%.1fs) hit after %d/%d intermediaries",
+                    _DISCOVERY_BUDGET_SECONDS, len(probed), len(intermediaries),
+                )
+                break
             try:
                 self._ensure_pools_for_route(chain_id, pool_states, token_in, mid)
                 self._ensure_pools_for_route(chain_id, pool_states, mid, token_out)
+                probed.append(mid)
             except Exception:
                 # Discovery failure for one mid shouldn't kill the others.
                 continue
+
+        # Only quote the enriched route over intermediaries we actually
+        # discovered pools for — quoting an un-probed mid just wastes time.
+        intermediaries = probed
+        if not intermediaries:
+            return None
 
         # Multi-hop must execute through a single router. Filter to V3-only
         # pools — same approach the baseline takes for its own executable
